@@ -9,8 +9,10 @@
  * brings four ready-made ones, built on exports a core may already have:
  *
  *   kit.savedata   Export Save Data   GetSaveDataFileCount, ...Name, ...Size,
- *                                     ...Buffer (or ReadSaveDataFile and
- *                                     GetSaveDataScratch)
+ *                                     ...Buffer, or ReadSaveDataFile and
+ *                                     GetSaveDataScratch (a file in windows;
+ *                                     taken over the pointer when a core has
+ *                                     both, as Chimera's engine took it)
  *   kit.registers  CPU Registers      GetRegisterCount, GetRegisterName,
  *                                     GetRegisterValue (GetRegisterBits,
  *                                     SetRegisterValue)
@@ -280,8 +282,11 @@ void wbx_windows_release(void) { wbx_win_holding = 0; }
 
 /* ---- Export Save Data ------------------------------------------------------ */
 
+/* a file served a window at a time: ReadSaveDataFile copies a part into the
+ * scratch, GetSaveDataScratch says where it is */
+static int wbx_sd_streams(void) { return wbx_core_ReadSaveDataFile && wbx_core_GetSaveDataScratch; }
 static int wbx_sd_have(void) { return wbx_core_GetSaveDataFileCount && wbx_core_GetSaveDataFileName && wbx_core_GetSaveDataFileSize &&
-	(wbx_core_GetSaveDataFileBuffer || (wbx_core_ReadSaveDataFile && wbx_core_GetSaveDataScratch)); }
+	(wbx_sd_streams() || wbx_core_GetSaveDataFileBuffer); }
 
 /* a file's bytes, written to f: whole, or a window at a time */
 static int wbx_sd_copy(int32_t i, FILE *f, uint32_t *crc_out, int64_t size)
@@ -293,18 +298,22 @@ static int wbx_sd_copy(int32_t i, FILE *f, uint32_t *crc_out, int64_t size)
 	{
 		const uint8_t *src;
 		int64_t n;
-		if (wbx_core_GetSaveDataFileBuffer)
+		/* the streaming pair, when the core has it, replaces the pointer, as
+		 * Chimera's engine took it: a core that has both answers the pointer
+		 * with null (86box, PCem, DOSBox-X) */
+		if (wbx_sd_streams())
+		{
+			n = wbx_core_ReadSaveDataFile(i, done, size - done);
+			src = (const uint8_t *)wbx_core_GetSaveDataScratch();
+			if (n <= 0 || !src) return -1;
+			if (n > size - done) n = size - done; /* never more than was asked */
+		}
+		else
 		{
 			src = wbx_core_GetSaveDataFileBuffer(i);
 			if (!src) return -1;
 			src += done;
 			n = size - done;
-		}
-		else
-		{
-			n = wbx_core_ReadSaveDataFile(i, done, size - done);
-			src = (const uint8_t *)wbx_core_GetSaveDataScratch();
-			if (n <= 0 || !src) return -1;
 		}
 		for (int64_t k = 0; k < n; k++)
 		{

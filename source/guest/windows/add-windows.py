@@ -23,10 +23,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # each ready-made window: its id, its QML, its menu text, and the exports it
-# needs (any one of a tuple will do), as waterbox_windows.h's *_have say
+# needs, as waterbox_windows.h's *_have say: a tuple is alternatives (any one
+# will do), a list inside it exports that must all be there
 WINDOWS = [
 	("kit.savedata", "SaveData.qml", "kit.savedata.menu",
-	 ["GetSaveDataFileCount", "GetSaveDataFileName", "GetSaveDataFileSize", ("GetSaveDataFileBuffer", "ReadSaveDataFile")]),
+	 ["GetSaveDataFileCount", "GetSaveDataFileName", "GetSaveDataFileSize",
+	  ("GetSaveDataFileBuffer", ["ReadSaveDataFile", "GetSaveDataScratch"])]),
 	("kit.registers", "Registers.qml", "kit.registers.menu", ["GetRegisterCount", "GetRegisterName", "GetRegisterValue"]),
 	("kit.trace", "TraceLogger.qml", "kit.trace.menu", ["TraceSetEnabled", "TraceGetLineCount", "TraceGetBuffer", "TraceClear"]),
 	("kit.surfaces", "Surfaces.qml", "kit.surfaces.menu",
@@ -58,7 +60,9 @@ def exported(path):
 
 
 def offered(names, needs):
-	return all(any(n in names for n in (need if isinstance(need, tuple) else (need,))) for need in needs)
+	def there(option):
+		return all(n in names for n in option) if isinstance(option, list) else option in names
+	return all(any(there(o) for o in (need if isinstance(need, tuple) else (need,))) for need in needs)
 
 
 def main():
