@@ -76,6 +76,10 @@ void wbx_mount_file_path(mb_host *obj, const char *name, const char *host_path, 
  * at a time, and unmounting it closes it (a write the disk would not take is
  * the guest's ENOSPC, a close that fails the unmount's error). */
 void wbx_mount_file_path_writable(mb_host *obj, const char *name, const char *host_path, mb_return *ret);
+/* The same for a file kept as it is, every write made at its end: a log a
+ * core adds to after every frame, mounted for one call and unmounted after it
+ * (Chimera's core windows, issue 610). The guest sees it empty. */
+void wbx_mount_file_path_appending(mb_host *obj, const char *name, const char *host_path, mb_return *ret);
 void wbx_unmount_file(mb_host *obj, const char *name, mb_write_callback cb, uintptr_t userdata, mb_return *ret);
 void wbx_save_state(mb_host *obj, mb_write_callback cb, uintptr_t userdata, mb_return *ret);
 void wbx_load_state(mb_host *obj, mb_read_callback cb, uintptr_t userdata, mb_return *ret);

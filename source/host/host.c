@@ -1462,6 +1462,9 @@ int mb_host_mount_path(mb_host *h, const char *name, const char *path) {
 int mb_host_mount_path_writable(mb_host *h, const char *name, const char *path) {
 	return mb_fs_mount_path_writable(h->fs, name, path);
 }
+int mb_host_mount_path_appending(mb_host *h, const char *name, const char *path) {
+	return mb_fs_mount_path_appending(h->fs, name, path);
+}
 int mb_host_unmount(mb_host *h, const char *name, uint8_t **out, size_t *outlen) {
 	return mb_fs_unmount(h->fs, name, out, outlen);
 }

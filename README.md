@@ -36,6 +36,13 @@ docs/ATTRIBUTION.md has the full component-by-component breakdown.
   meson glue (`meson.build`, `waterbox-guest.ini.in`) that builds the guest
   toolchain from the `extern/` libraries below. The musl bootstrap itself
   lives in the top-level `meson.build`; there is no separate build script.
+  `source/guest/include/` holds the kit's headers for a core: its settings
+  (`waterbox_settings.h`), its file slots (`waterbox_slots.h`) and its windows
+  in Chimera (`waterbox_windows.h`: Chimera's window requests answered, and
+  ready-made Export Save Data, CPU Registers, Trace Logger and Surface Viewer
+  windows built on a core's exports). `source/guest/windows/` holds those
+  windows' designs and texts, and `add-windows.py`, which puts them in a
+  package for the exports its core.wbx has.
 - `extern/` - external/vendored libraries: `musl` (the guest libc, vendored
   from nattthebear/musl @ 2063abc4 with one local fix baked in - see
   docs/ATTRIBUTION.md), `emulibc` (BizHawk's guest support lib: ECL_* macros,

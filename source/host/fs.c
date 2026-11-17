@@ -142,21 +142,23 @@ static FILE *open_read(const char *path) {
 #endif
 }
 
-/* created, or emptied when it is there, for reading and writing */
-static FILE *open_write(const char *path) {
+/* the file on the disk, for reading and writing: emptied ("w+b"), or kept
+ * and written at its end ("a+b") */
+static FILE *open_host(const char *path, bool append) {
 #if defined(_WIN32)
 	int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
 	if (n <= 0) return NULL;
 	wchar_t *wide = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
 	if (!wide) return NULL;
 	MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, n);
-	FILE *f = _wfopen(wide, L"w+b");
+	FILE *f = _wfopen(wide, append ? L"a+b" : L"w+b");
 	free(wide);
 	return f;
 #else
-	return fopen(path, "w+b");
+	return fopen(path, append ? "a+b" : "w+b");
 #endif
 }
+static FILE *open_write(const char *path) { return open_host(path, false); }
 
 static bool host_file(const mounted_file *f) { return f->kind == F_HOST || f->kind == F_HOST_OUT; }
 static bool has_bytes(const mounted_file *f) { return f->kind == F_REGULAR || host_file(f); }
@@ -246,6 +248,19 @@ int mb_fs_mount_path(mb_fs *fs, const char *name, const char *path) {
 int mb_fs_mount_path_writable(mb_fs *fs, const char *name, const char *path) {
 	if (by_name(fs, name)) return -EEXIST;
 	FILE *fp = open_write(path);
+	if (!fp) return -ENOENT;
+	mounted_file *f = add(fs);
+	f->name = strdup(name); f->kind = F_HOST_OUT; f->writable = true;
+	f->host = fp; f->len = f->cap = 0; f->data = NULL;
+	return 0;
+}
+
+/* The same, the file kept as it is and every write made at its end: a log a
+ * core adds to after every frame, handed to it again each time (issue 610).
+ * The guest sees the file as empty, and what it writes goes after what is there. */
+int mb_fs_mount_path_appending(mb_fs *fs, const char *name, const char *path) {
+	if (by_name(fs, name)) return -EEXIST;
+	FILE *fp = open_host(path, true);
 	if (!fp) return -ENOENT;
 	mounted_file *f = add(fs);
 	f->name = strdup(name); f->kind = F_HOST_OUT; f->writable = true;

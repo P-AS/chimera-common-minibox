@@ -391,7 +391,11 @@ instead live on the host's disk (wbx_mount_file_path_writable, 2026-11-01,
 additive): created empty, or emptied when it is there, and written to the
 disk as the guest writes, so a large result never waits in memory; it is
 for a guest whose job ends in a file (a core's tool), and behaves as any
-other writable file - single-open, no dup, in no state. The answers for a descriptor that
+other writable file - single-open, no dup, in no state. A file on the host's
+disk may also be mounted to be added to (wbx_mount_file_path_appending,
+2026-11-17, additive): kept as it is, the guest sees it empty, and what it
+writes goes after what is there; Chimera mounts a core window's log file so
+for one call after every frame (Chimera issue 610). The answers for a descriptor that
 is not open, for seeking a stream and for a seek past the end depend on the
 guest kit's revision ("Guest kit revisions", revision 2). Fabricated stat: st_dev=1, st_ino=1, st_nlink=0, st_blksize=4096,
 S_IFREG if seekable else S_IFIFO, constant timestamps (1262304000000 s,

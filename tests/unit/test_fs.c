@@ -394,6 +394,50 @@ static void test_host_file(void) {
 #endif
 }
 
+/* A file on the host's disk mounted to be added to (a core window's log,
+ * handed to the core again after every frame): what is there stays, the
+ * guest sees it empty, its writes go after it, and a second mount adds more. */
+static void test_host_file_appending(void) {
+	char path[512];
+	int tmpfd = host_tempfile(path, sizeof path, "mb-fs-log");
+	CHECK(tmpfd >= 0);
+	CHECK_EQ((size_t)write(tmpfd, "first\n", 6), (size_t)6);
+	close(tmpfd);
+
+	mb_fs *fs = mb_fs_new();
+	for (int round = 0; round < 2; round++) {
+		CHECK_EQ(mb_fs_mount_path_appending(fs, "log", path), 0);
+		CHECK_EQ(mb_fs_mount_path_appending(fs, "log", path), -EEXIST);
+		mb_sword fd = mb_fs_open(fs, "log", O_WRONLY);
+		CHECK(fd >= 0);
+		CHECK_EQ(mb_fs_open(fs, "log", O_RDONLY), -EACCES);   /* single-open */
+		uint8_t ks[256];
+		int64_t size;
+		CHECK_EQ(mb_fs_stat_fd(fs, (int)fd, ks), 0);
+		memcpy(&size, ks + 48, sizeof size);                   /* kstat.st_size */
+		CHECK_EQ(size, (int64_t)0);                            /* seen empty */
+		const char *line = round == 0 ? "second\n" : "third\n";
+		CHECK_EQ(mb_fs_write(fs, (int)fd, (const uint8_t *)line, strlen(line)), (mb_sword)strlen(line));
+		CHECK_EQ(mb_fs_close(fs, (int)fd), 0);
+		uint8_t *data = (uint8_t *)1; size_t len = 99;
+		CHECK_EQ(mb_fs_unmount(fs, "log", &data, &len), 0);
+		CHECK(data == NULL);                                   /* on the disk, nothing handed back */
+	}
+	{
+		FILE *f = fopen(path, "rb");
+		CHECK(f != NULL);
+		char disk[64];
+		size_t got = f ? fread(disk, 1, sizeof disk, f) : 0;
+		if (f) fclose(f);
+		CHECK_EQ(got, (size_t)19);
+		CHECK_EQ(memcmp(disk, "first\nsecond\nthird\n", 19), 0);
+	}
+	/* a folder that is not there: no file to add to */
+	CHECK_EQ(mb_fs_mount_path_appending(fs, "log", "/nonexistent-dir-mb/x.log"), -ENOENT);
+	mb_fs_free(fs);
+	remove(path);
+}
+
 /* dup: a second descriptor on the same file, starting where the first one
  * is and moving on its own; a writable file stays single-open */
 /* A writable file on the host's disk (a core's tool writing its result): the
@@ -496,6 +540,7 @@ static void run_all(void) {
 	RUN(test_output_copy);
 	RUN(test_host_file);
 	RUN(test_host_file_writable);
+	RUN(test_host_file_appending);
 	RUN(test_dup);
 }
 TEST_MAIN()
