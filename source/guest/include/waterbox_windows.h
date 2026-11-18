@@ -114,7 +114,21 @@ extern "C" {
  * references: a core without one leaves it null. A weakref, not a weak
  * declaration of the same name: that would make the core's own definition in
  * this file weak too, and the host takes only global exports. */
-#define WBX_WEAK(ret, name, args) static ret wbx_core_##name args __attribute__((weakref(#name)))
+#define WBX_WEAK(ret, name, args) \
+	static ret wbx_weak_##name args __attribute__((weakref(#name))); \
+	typedef ret (*wbx_fnp_##name) args; \
+	static inline wbx_fnp_##name wbx_fn_##name(void) \
+	{ \
+		wbx_fnp_##name p = wbx_weak_##name; \
+		__asm__("" : "+r"(p)); \
+		return p; \
+	}
+/* A core export, or null: always called through a pointer the compiler cannot
+ * see through. A direct call to an export the core lacks is a call to address
+ * 0, which a core whose code is not built with the large code model (Ikemen
+ * GO's cgo code, for one) cannot reach from where the sandbox loads it: its
+ * link fails with "relocation truncated to fit". */
+#define WBX_CORE(name) (wbx_fn_##name())
 /* the kit's own exports, declared first for a core built with
  * -Wmissing-prototypes (QEMU's, for one) */
 ECL_EXPORT uintptr_t WindowRequestBuffer(int32_t size);
@@ -343,9 +357,9 @@ static int wbx_out_close(wbx_out *o)
 
 /* a file served a window at a time: ReadSaveDataFile copies a part into the
  * scratch, GetSaveDataScratch says where it is */
-static int wbx_sd_streams(void) { return wbx_core_ReadSaveDataFile && wbx_core_GetSaveDataScratch; }
-static int wbx_sd_have(void) { return wbx_core_GetSaveDataFileCount && wbx_core_GetSaveDataFileName && wbx_core_GetSaveDataFileSize &&
-	(wbx_sd_streams() || wbx_core_GetSaveDataFileBuffer); }
+static int wbx_sd_streams(void) { return WBX_CORE(ReadSaveDataFile) && WBX_CORE(GetSaveDataScratch); }
+static int wbx_sd_have(void) { return WBX_CORE(GetSaveDataFileCount) && WBX_CORE(GetSaveDataFileName) && WBX_CORE(GetSaveDataFileSize) &&
+	(wbx_sd_streams() || WBX_CORE(GetSaveDataFileBuffer)); }
 
 /* a file's bytes, written to f: whole, or a window at a time */
 static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
@@ -362,14 +376,14 @@ static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 		 * with null (86box, PCem, DOSBox-X) */
 		if (wbx_sd_streams())
 		{
-			n = wbx_core_ReadSaveDataFile(i, done, size - done);
-			src = (const uint8_t *)wbx_core_GetSaveDataScratch();
+			n = WBX_CORE(ReadSaveDataFile)(i, done, size - done);
+			src = (const uint8_t *)WBX_CORE(GetSaveDataScratch)();
 			if (n <= 0 || !src) return -1;
 			if (n > size - done) n = size - done; /* never more than was asked */
 		}
 		else
 		{
-			src = wbx_core_GetSaveDataFileBuffer(i);
+			src = WBX_CORE(GetSaveDataFileBuffer)(i);
 			if (!src) return -1;
 			src += done;
 			n = size - done;
@@ -393,15 +407,15 @@ static void wbx_le32(wbx_out *f, uint32_t v) { wbx_le16(f, v & 0xFFFF); wbx_le16
  * own Export Save Data wrote them (so a project's save data slot takes it) */
 static int wbx_sd_write(wbx_out *f)
 {
-	const int32_t n = wbx_core_GetSaveDataFileCount();
+	const int32_t n = WBX_CORE(GetSaveDataFileCount)();
 	if (n <= 0) { wbx_window_error("kit.savedata.none"); return -1; }
-	if (n == 1) return wbx_sd_copy(0, f, NULL, wbx_core_GetSaveDataFileSize(0)) == 0 ? 0 : (wbx_window_error("kit.savedata.not_written"), -1);
+	if (n == 1) return wbx_sd_copy(0, f, NULL, WBX_CORE(GetSaveDataFileSize)(0)) == 0 ? 0 : (wbx_window_error("kit.savedata.not_written"), -1);
 	uint32_t offsets[256], crcs[256];
 	int32_t count = n < 256 ? n : 256;
 	for (int32_t i = 0; i < count; i++)
 	{
-		const char *name = wbx_core_GetSaveDataFileName(i);
-		const int64_t size = wbx_core_GetSaveDataFileSize(i);
+		const char *name = WBX_CORE(GetSaveDataFileName)(i);
+		const int64_t size = WBX_CORE(GetSaveDataFileSize)(i);
 		if (!name || size < 0 || size > 0x7FFFFFFF) { wbx_window_error("kit.savedata.not_written"); return -1; }
 		uint32_t crc = 0;
 		if (wbx_sd_copy(i, NULL, &crc, size) != 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
@@ -416,8 +430,8 @@ static int wbx_sd_write(wbx_out *f)
 	const uint32_t central = f->at;
 	for (int32_t i = 0; i < count; i++)
 	{
-		const char *name = wbx_core_GetSaveDataFileName(i);
-		const uint32_t size = (uint32_t)wbx_core_GetSaveDataFileSize(i);
+		const char *name = WBX_CORE(GetSaveDataFileName)(i);
+		const uint32_t size = (uint32_t)WBX_CORE(GetSaveDataFileSize)(i);
 		const size_t nl = strlen(name);
 		wbx_le32(f, 0x02014b50u); wbx_le16(f, 20); wbx_le16(f, 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
 		wbx_le32(f, crcs[i]); wbx_le32(f, size); wbx_le32(f, size); wbx_le16(f, (uint32_t)nl); wbx_le16(f, 0); wbx_le16(f, 0);
@@ -440,16 +454,16 @@ static int wbx_sd_describe(wbx_json *o)
 
 static int wbx_sd_get(wbx_json *o)
 {
-	const int32_t n = wbx_core_GetSaveDataFileCount();
+	const int32_t n = WBX_CORE(GetSaveDataFileCount)();
 	wbx_json_raw(o, "\"properties\":{\"files\":");
 	char list[4096];
 	size_t at = 0;
 	list[0] = 0;
 	for (int32_t i = 0; i < n && at + 128 < sizeof list; i++)
 	{
-		const char *name = wbx_core_GetSaveDataFileName(i);
+		const char *name = WBX_CORE(GetSaveDataFileName)(i);
 		at += (size_t)snprintf(list + at, sizeof list - at, "%s%s (%lld)", i ? "\n" : "", name ? name : "?",
-			(long long)wbx_core_GetSaveDataFileSize(i));
+			(long long)WBX_CORE(GetSaveDataFileSize)(i));
 	}
 	wbx_json_str(o, list);
 	wbx_json_raw(o, ",\"count\":");
@@ -457,7 +471,7 @@ static int wbx_sd_get(wbx_json *o)
 	wbx_json_raw(o, ",\"last\":");
 	wbx_json_str(o, wbx_sd_last);
 	/* the name the dialog suggests: the one file's own, else a zip */
-	const char *one = n == 1 ? wbx_core_GetSaveDataFileName(0) : NULL;
+	const char *one = n == 1 ? WBX_CORE(GetSaveDataFileName)(0) : NULL;
 	const char *slash = one ? strrchr(one, '/') : NULL;
 	wbx_json_raw(o, ",\"suggested\":");
 	wbx_json_str(o, one ? (slash ? slash + 1 : one) : "savedata.zip");
@@ -481,7 +495,7 @@ static const wbx_window wbx_sd_window = {"kit.savedata", wbx_sd_describe, wbx_sd
 
 /* ---- CPU Registers --------------------------------------------------------- */
 
-static int wbx_reg_have(void) { return wbx_core_GetRegisterCount && wbx_core_GetRegisterName && wbx_core_GetRegisterValue; }
+static int wbx_reg_have(void) { return WBX_CORE(GetRegisterCount) && WBX_CORE(GetRegisterName) && WBX_CORE(GetRegisterValue); }
 
 static int wbx_reg_describe(wbx_json *o)
 {
@@ -493,18 +507,18 @@ static int wbx_reg_describe(wbx_json *o)
 static int wbx_reg_get(wbx_json *o)
 {
 	wbx_json_raw(o, "\"properties\":{\"settable\":");
-	wbx_json_raw(o, wbx_core_SetRegisterValue ? "true" : "false");
+	wbx_json_raw(o, WBX_CORE(SetRegisterValue) ? "true" : "false");
 	wbx_json_raw(o, "},\"lists\":{\"registers\":[");
-	const int32_t n = wbx_core_GetRegisterCount();
+	const int32_t n = WBX_CORE(GetRegisterCount)();
 	for (int32_t i = 0; i < n; i++)
 	{
-		const int32_t bits = wbx_core_GetRegisterBits ? wbx_core_GetRegisterBits(i) : 32;
-		const uint64_t v = (uint64_t)wbx_core_GetRegisterValue(i);
+		const int32_t bits = WBX_CORE(GetRegisterBits) ? WBX_CORE(GetRegisterBits)(i) : 32;
+		const uint64_t v = (uint64_t)WBX_CORE(GetRegisterValue)(i);
 		char hex[24];
 		const int digits = bits <= 0 ? 8 : (bits + 3) / 4;
 		snprintf(hex, sizeof hex, "%0*llX", digits, (unsigned long long)(bits >= 64 ? v : (v & ((1ull << bits) - 1))));
 		wbx_json_raw(o, i ? ",[" : "[");
-		wbx_json_str(o, wbx_core_GetRegisterName(i));
+		wbx_json_str(o, WBX_CORE(GetRegisterName)(i));
 		wbx_json_raw(o, ",");
 		wbx_json_str(o, hex);
 		wbx_json_raw(o, ",");
@@ -520,7 +534,7 @@ static int wbx_reg_run(const char *command, const char *args, wbx_json *o)
 {
 	(void)o;
 	if (strcmp(command, "set") != 0) { wbx_window_error("kit.no_command"); return -1; }
-	if (!wbx_core_SetRegisterValue) { wbx_window_error("kit.registers.not_settable"); return -1; }
+	if (!WBX_CORE(SetRegisterValue)) { wbx_window_error("kit.registers.not_settable"); return -1; }
 	/* ["name","value"] */
 	char name[64] = {0}, value[64] = {0};
 	const char *p = strchr(args, '"');
@@ -529,11 +543,11 @@ static int wbx_reg_run(const char *command, const char *args, wbx_json *o)
 	char *end = NULL;
 	const unsigned long long v = strtoull(value, &end, 16);
 	if (!name[0] || !value[0] || (end && *end)) { wbx_window_error("kit.registers.bad_value"); return -1; }
-	const int32_t n = wbx_core_GetRegisterCount();
+	const int32_t n = WBX_CORE(GetRegisterCount)();
 	for (int32_t i = 0; i < n; i++)
-		if (strcmp(wbx_core_GetRegisterName(i), name) == 0)
+		if (strcmp(WBX_CORE(GetRegisterName)(i), name) == 0)
 		{
-			wbx_core_SetRegisterValue(i, (int64_t)v);
+			WBX_CORE(SetRegisterValue)(i, (int64_t)v);
 			return 0;
 		}
 	wbx_window_error("kit.registers.no_register");
@@ -544,7 +558,7 @@ static const wbx_window wbx_reg_window = {"kit.registers", wbx_reg_describe, wbx
 
 /* ---- Trace Logger ---------------------------------------------------------- */
 
-static int wbx_tr_have(void) { return wbx_core_TraceSetEnabled && wbx_core_TraceGetLineCount && wbx_core_TraceGetBuffer && wbx_core_TraceClear; }
+static int wbx_tr_have(void) { return WBX_CORE(TraceSetEnabled) && WBX_CORE(TraceGetLineCount) && WBX_CORE(TraceGetBuffer) && WBX_CORE(TraceClear); }
 
 /* the lines taken from the core's trace since the window last showed them,
  * and since the log file was last added to: a line each, kept apart */
@@ -569,8 +583,8 @@ static void wbx_tr_add(char *buf, size_t *len, size_t cap, int *lost, const char
 static void wbx_tr_drain(void)
 {
 	if (!wbx_tr_viewing && !wbx_tr_logging) return;
-	const int32_t count = wbx_core_TraceGetLineCount();
-	const char *p = wbx_core_TraceGetBuffer();
+	const int32_t count = WBX_CORE(TraceGetLineCount)();
+	const char *p = WBX_CORE(TraceGetBuffer)();
 	for (int32_t i = 0; p && i < count; i++)
 	{
 		const size_t n = strlen(p);
@@ -578,9 +592,9 @@ static void wbx_tr_drain(void)
 		if (wbx_tr_logging) wbx_tr_add(wbx_tr_file, &wbx_tr_fileLen, sizeof wbx_tr_file, &wbx_tr_fileLost, p, n);
 		p += n + 1;
 	}
-	if (wbx_core_TraceGetOverflow && wbx_core_TraceGetOverflow()) wbx_tr_viewLost = wbx_tr_fileLost = 1;
-	wbx_core_TraceClear();
-	wbx_core_TraceSetEnabled(1);
+	if (WBX_CORE(TraceGetOverflow) && WBX_CORE(TraceGetOverflow)()) wbx_tr_viewLost = wbx_tr_fileLost = 1;
+	WBX_CORE(TraceClear)();
+	WBX_CORE(TraceSetEnabled)(1);
 }
 
 static int wbx_tr_describe(wbx_json *o)
@@ -596,7 +610,7 @@ static int wbx_tr_get(wbx_json *o)
 {
 	wbx_tr_drain();
 	wbx_json_raw(o, "\"properties\":{\"header\":");
-	wbx_json_str(o, wbx_core_TraceGetHeader ? wbx_core_TraceGetHeader() : "");
+	wbx_json_str(o, WBX_CORE(TraceGetHeader) ? WBX_CORE(TraceGetHeader)() : "");
 	wbx_json_raw(o, wbx_tr_viewing ? ",\"viewing\":true" : ",\"viewing\":false");
 	wbx_json_raw(o, wbx_tr_logging ? ",\"logging\":true" : ",\"logging\":false");
 	wbx_json_raw(o, ",\"logFile\":");
@@ -655,14 +669,14 @@ static int wbx_tr_run(const char *command, const char *args, wbx_json *o)
 	if (strcmp(command, "start") == 0)
 	{
 		wbx_tr_viewing = 1;
-		wbx_core_TraceClear();
-		wbx_core_TraceSetEnabled(1);
+		WBX_CORE(TraceClear)();
+		WBX_CORE(TraceSetEnabled)(1);
 	}
 	else if (strcmp(command, "stop") == 0)
 	{
 		wbx_tr_drain();
 		wbx_tr_viewing = 0;
-		if (!wbx_tr_logging) wbx_core_TraceSetEnabled(0);
+		if (!wbx_tr_logging) WBX_CORE(TraceSetEnabled)(0);
 	}
 	else if (strcmp(command, "clear") == 0)
 		wbx_tr_viewLen = 0;
@@ -670,7 +684,7 @@ static int wbx_tr_run(const char *command, const char *args, wbx_json *o)
 	{
 		wbx_tr_logging = 0;
 		wbx_tr_fileLen = 0;
-		if (!wbx_tr_viewing) wbx_core_TraceSetEnabled(0);
+		if (!wbx_tr_viewing) WBX_CORE(TraceSetEnabled)(0);
 	}
 	else { wbx_window_error("kit.no_command"); return -1; }
 	return 0;
@@ -689,14 +703,14 @@ static int wbx_tr_given(const char *purpose, const char *mode, const char *file,
 		wbx_tr_fileLen = 0;
 		wbx_tr_fileLost = 0;
 		snprintf(wbx_tr_logName, sizeof wbx_tr_logName, "%s", name);
-		if (wbx_core_TraceGetHeader)
+		if (WBX_CORE(TraceGetHeader))
 		{
-			const char *head = wbx_core_TraceGetHeader();
+			const char *head = WBX_CORE(TraceGetHeader)();
 			if (head) wbx_out_put(&f, head, strlen(head));
 			wbx_out_put(&f, "\n", 1);
 		}
-		wbx_core_TraceClear();
-		wbx_core_TraceSetEnabled(1);
+		WBX_CORE(TraceClear)();
+		WBX_CORE(TraceSetEnabled)(1);
 	}
 	else if (wbx_tr_logging)
 	{
@@ -717,8 +731,8 @@ static const wbx_window wbx_tr_window = {"kit.trace", wbx_tr_describe, wbx_tr_ge
 
 /* ---- Surface Viewer -------------------------------------------------------- */
 
-static int wbx_sf_have(void) { return wbx_core_GetSurfaceCount && wbx_core_GetSurfaceName && wbx_core_GetSurfaceWidth &&
-	wbx_core_GetSurfaceHeight && wbx_core_RenderSurface; }
+static int wbx_sf_have(void) { return WBX_CORE(GetSurfaceCount) && WBX_CORE(GetSurfaceName) && WBX_CORE(GetSurfaceWidth) &&
+	WBX_CORE(GetSurfaceHeight) && WBX_CORE(RenderSurface); }
 ECL_INVISIBLE static int32_t wbx_sf_chosen;
 
 static int wbx_sf_describe(wbx_json *o)
@@ -730,25 +744,25 @@ static int wbx_sf_describe(wbx_json *o)
 
 static int wbx_sf_get(wbx_json *o)
 {
-	const int32_t n = wbx_core_GetSurfaceCount();
+	const int32_t n = WBX_CORE(GetSurfaceCount)();
 	if (wbx_sf_chosen >= n) wbx_sf_chosen = 0;
 	wbx_json_raw(o, "\"properties\":{\"names\":\"[");
 	for (int32_t i = 0; i < n; i++)
 	{
 		/* a JSON array as a string: the window parses it */
 		char quoted[160];
-		snprintf(quoted, sizeof quoted, "%s\\\"%s\\\"", i ? "," : "", wbx_core_GetSurfaceName(i));
+		snprintf(quoted, sizeof quoted, "%s\\\"%s\\\"", i ? "," : "", WBX_CORE(GetSurfaceName)(i));
 		wbx_json_raw(o, quoted);
 	}
 	wbx_json_raw(o, "]\",\"chosen\":");
 	wbx_json_int(o, wbx_sf_chosen);
-	const int32_t w = n > 0 ? wbx_core_GetSurfaceWidth(wbx_sf_chosen) : 0, h = n > 0 ? wbx_core_GetSurfaceHeight(wbx_sf_chosen) : 0;
+	const int32_t w = n > 0 ? WBX_CORE(GetSurfaceWidth)(wbx_sf_chosen) : 0, h = n > 0 ? WBX_CORE(GetSurfaceHeight)(wbx_sf_chosen) : 0;
 	wbx_json_raw(o, ",\"width\":");
 	wbx_json_int(o, w);
 	wbx_json_raw(o, ",\"height\":");
 	wbx_json_int(o, h);
 	wbx_json_raw(o, "}");
-	const uint32_t *px = n > 0 ? wbx_core_RenderSurface(wbx_sf_chosen) : NULL;
+	const uint32_t *px = n > 0 ? WBX_CORE(RenderSurface)(wbx_sf_chosen) : NULL;
 	if (px && w > 0 && h > 0)
 	{
 		wbx_json_raw(o, ",\"pictures\":{\"surface\":{\"width\":");
