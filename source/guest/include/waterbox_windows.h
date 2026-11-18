@@ -67,8 +67,10 @@ void wbx_json_int(wbx_json *j, int64_t v);
  *   set       name and the value's JSON text
  *   run       command and its arguments' JSON text (an array)
  *   file      purpose, mode ("read", "write", "append"), the name the file
- *             is open under in the sandbox (fopen it, close it before
- *             returning), its own name for showing */
+ *             is open under in the sandbox (open it, close it before
+ *             returning: with open() rather than fopen() if the core puts
+ *             its own fopen in front of the game's files), its own name for
+ *             showing */
 typedef struct wbx_window
 {
 	const char *id;
@@ -100,6 +102,9 @@ int wbx_request_field(const char *request, const char *key, char *out, size_t ca
 #ifdef WBX_WINDOWS_IMPLEMENTATION
 
 #include <emulibc.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -282,6 +287,60 @@ void wbx_windows_release(void) { wbx_win_holding = 0; }
 
 /* ---- Export Save Data ------------------------------------------------------ */
 
+/* A file Chimera gives a window, written with the system's own calls, not
+ * stdio: a core may put its own fopen in front of the game's files (to keep
+ * them in its memory, as the RSDK cores do), and the kit's writes must reach
+ * the file Chimera opened, not the core's. Buffered; at counts what was
+ * written (the zip's offsets) */
+typedef struct wbx_out
+{
+	long fd;
+	uint32_t at;
+	size_t n;
+	int bad;
+	char buf[4096];
+} wbx_out;
+static int wbx_out_open(wbx_out *o, const char *file, int append)
+{
+	o->at = 0;
+	o->n = 0;
+	o->bad = 0;
+	o->fd = syscall(SYS_openat, AT_FDCWD, file, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0644);
+	return o->fd < 0 ? -1 : 0;
+}
+static void wbx_out_flush(wbx_out *o)
+{
+	size_t done = 0;
+	while (!o->bad && done < o->n)
+	{
+		const long w = syscall(SYS_write, o->fd, o->buf + done, o->n - done);
+		if (w <= 0) o->bad = 1;
+		else done += (size_t)w;
+	}
+	o->n = 0;
+}
+static void wbx_out_put(wbx_out *o, const void *p, size_t len)
+{
+	const char *c = (const char *)p;
+	o->at += (uint32_t)len;
+	while (len > 0)
+	{
+		if (o->n == sizeof o->buf) wbx_out_flush(o);
+		size_t k = sizeof o->buf - o->n;
+		if (k > len) k = len;
+		memcpy(o->buf + o->n, c, k);
+		o->n += k;
+		c += k;
+		len -= k;
+	}
+}
+static int wbx_out_close(wbx_out *o)
+{
+	wbx_out_flush(o);
+	if (syscall(SYS_close, o->fd) != 0) o->bad = 1;
+	return o->bad ? -1 : 0;
+}
+
 /* a file served a window at a time: ReadSaveDataFile copies a part into the
  * scratch, GetSaveDataScratch says where it is */
 static int wbx_sd_streams(void) { return wbx_core_ReadSaveDataFile && wbx_core_GetSaveDataScratch; }
@@ -289,7 +348,7 @@ static int wbx_sd_have(void) { return wbx_core_GetSaveDataFileCount && wbx_core_
 	(wbx_sd_streams() || wbx_core_GetSaveDataFileBuffer); }
 
 /* a file's bytes, written to f: whole, or a window at a time */
-static int wbx_sd_copy(int32_t i, FILE *f, uint32_t *crc_out, int64_t size)
+static int wbx_sd_copy(int32_t i, wbx_out *f, uint32_t *crc_out, int64_t size)
 {
 	static const uint32_t poly = 0xEDB88320u;
 	uint32_t crc = 0xFFFFFFFFu;
@@ -320,19 +379,19 @@ static int wbx_sd_copy(int32_t i, FILE *f, uint32_t *crc_out, int64_t size)
 			crc ^= src[k];
 			for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (poly & (0u - (crc & 1u)));
 		}
-		if (f && fwrite(src, 1, (size_t)n, f) != (size_t)n) return -1;
+		if (f) wbx_out_put(f, src, (size_t)n);
 		done += n;
 	}
 	if (crc_out) *crc_out = ~crc;
 	return 0;
 }
 
-static void wbx_le16(FILE *f, uint32_t v) { fputc((int)(v & 0xFF), f); fputc((int)((v >> 8) & 0xFF), f); }
-static void wbx_le32(FILE *f, uint32_t v) { wbx_le16(f, v & 0xFFFF); wbx_le16(f, v >> 16); }
+static void wbx_le16(wbx_out *f, uint32_t v) { const unsigned char b[2] = {(unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF)}; wbx_out_put(f, b, 2); }
+static void wbx_le32(wbx_out *f, uint32_t v) { wbx_le16(f, v & 0xFFFF); wbx_le16(f, v >> 16); }
 
 /* One file as it is, more in a zip of them stored as they are, as Chimera's
  * own Export Save Data wrote them (so a project's save data slot takes it) */
-static int wbx_sd_write(FILE *f)
+static int wbx_sd_write(wbx_out *f)
 {
 	const int32_t n = wbx_core_GetSaveDataFileCount();
 	if (n <= 0) { wbx_window_error("kit.savedata.none"); return -1; }
@@ -347,14 +406,14 @@ static int wbx_sd_write(FILE *f)
 		uint32_t crc = 0;
 		if (wbx_sd_copy(i, NULL, &crc, size) != 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
 		crcs[i] = crc;
-		offsets[i] = (uint32_t)ftell(f);
+		offsets[i] = f->at;
 		const size_t nl = strlen(name);
 		wbx_le32(f, 0x04034b50u); wbx_le16(f, 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
 		wbx_le32(f, crc); wbx_le32(f, (uint32_t)size); wbx_le32(f, (uint32_t)size); wbx_le16(f, (uint32_t)nl); wbx_le16(f, 0);
-		fwrite(name, 1, nl, f);
+		wbx_out_put(f, name, nl);
 		if (wbx_sd_copy(i, f, NULL, size) != 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
 	}
-	const uint32_t central = (uint32_t)ftell(f);
+	const uint32_t central = f->at;
 	for (int32_t i = 0; i < count; i++)
 	{
 		const char *name = wbx_core_GetSaveDataFileName(i);
@@ -363,12 +422,12 @@ static int wbx_sd_write(FILE *f)
 		wbx_le32(f, 0x02014b50u); wbx_le16(f, 20); wbx_le16(f, 10); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, 0x21);
 		wbx_le32(f, crcs[i]); wbx_le32(f, size); wbx_le32(f, size); wbx_le16(f, (uint32_t)nl); wbx_le16(f, 0); wbx_le16(f, 0);
 		wbx_le16(f, 0); wbx_le16(f, 0); wbx_le32(f, 0); wbx_le32(f, offsets[i]);
-		fwrite(name, 1, nl, f);
+		wbx_out_put(f, name, nl);
 	}
-	const uint32_t end = (uint32_t)ftell(f);
+	const uint32_t end = f->at;
 	wbx_le32(f, 0x06054b50u); wbx_le16(f, 0); wbx_le16(f, 0); wbx_le16(f, (uint32_t)count); wbx_le16(f, (uint32_t)count);
 	wbx_le32(f, end - central); wbx_le32(f, central); wbx_le16(f, 0);
-	return ferror(f) ? (wbx_window_error("kit.savedata.not_written"), -1) : 0;
+	return f->bad ? (wbx_window_error("kit.savedata.not_written"), -1) : 0;
 }
 
 ECL_INVISIBLE static char wbx_sd_last[256];
@@ -410,10 +469,10 @@ static int wbx_sd_file(const char *purpose, const char *mode, const char *file, 
 {
 	(void)o;
 	if (strcmp(purpose, "export") != 0 || strcmp(mode, "write") != 0) { wbx_window_error("kit.no_command"); return -1; }
-	FILE *f = fopen(file, "wb");
-	if (!f) { wbx_window_error("kit.file_unopened"); return -1; }
-	const int r = wbx_sd_write(f);
-	if (fclose(f) != 0 && r == 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
+	wbx_out f;
+	if (wbx_out_open(&f, file, 0) != 0) { wbx_window_error("kit.file_unopened"); return -1; }
+	const int r = wbx_sd_write(&f);
+	if (wbx_out_close(&f) != 0 && r == 0) { wbx_window_error("kit.savedata.not_written"); return -1; }
 	if (r == 0) snprintf(wbx_sd_last, sizeof wbx_sd_last, "%s", name);
 	return r;
 }
@@ -622,27 +681,36 @@ static int wbx_tr_given(const char *purpose, const char *mode, const char *file,
 {
 	(void)o;
 	if (strcmp(purpose, "log") != 0) { wbx_window_error("kit.no_command"); return -1; }
-	FILE *f = fopen(file, strcmp(mode, "append") == 0 ? "ab" : "wb");
-	if (!f) { wbx_window_error("kit.file_unopened"); return -1; }
+	wbx_out f;
+	if (wbx_out_open(&f, file, strcmp(mode, "append") == 0) != 0) { wbx_window_error("kit.file_unopened"); return -1; }
 	if (strcmp(mode, "write") == 0)
 	{
 		wbx_tr_logging = 1;
 		wbx_tr_fileLen = 0;
 		wbx_tr_fileLost = 0;
 		snprintf(wbx_tr_logName, sizeof wbx_tr_logName, "%s", name);
-		if (wbx_core_TraceGetHeader) fprintf(f, "%s\n", wbx_core_TraceGetHeader());
+		if (wbx_core_TraceGetHeader)
+		{
+			const char *head = wbx_core_TraceGetHeader();
+			if (head) wbx_out_put(&f, head, strlen(head));
+			wbx_out_put(&f, "\n", 1);
+		}
 		wbx_core_TraceClear();
 		wbx_core_TraceSetEnabled(1);
 	}
 	else if (wbx_tr_logging)
 	{
 		wbx_tr_drain();
-		if (wbx_tr_fileLen) fwrite(wbx_tr_file, 1, wbx_tr_fileLen, f);
-		if (wbx_tr_fileLost) fputs("[core: trace buffer full, lines dropped]\n", f);
+		if (wbx_tr_fileLen) wbx_out_put(&f, wbx_tr_file, wbx_tr_fileLen);
+		if (wbx_tr_fileLost)
+		{
+			static const char lost[] = "[core: trace buffer full, lines dropped]\n";
+			wbx_out_put(&f, lost, sizeof lost - 1);
+		}
 		wbx_tr_fileLen = 0;
 		wbx_tr_fileLost = 0;
 	}
-	return fclose(f) == 0 ? 0 : (wbx_window_error("kit.file_unopened"), -1);
+	return wbx_out_close(&f) == 0 ? 0 : (wbx_window_error("kit.file_unopened"), -1);
 }
 
 static const wbx_window wbx_tr_window = {"kit.trace", wbx_tr_describe, wbx_tr_get, wbx_tr_set, wbx_tr_run, wbx_tr_given};
