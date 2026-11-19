@@ -11,6 +11,19 @@ guest_wbx = custom_target('guest.wbx',
   ],
 )
 
+# The windows kit (waterbox_windows.h) as a C core built with -std=c11
+# compiles it. Without _GNU_SOURCE musl declares less, and GCC 14 refuses a
+# call to a function not declared (2026-11-19: syscall, on GitHub's Ubuntu
+# 26.04 runner); -Werror=implicit-function-declaration makes every compiler
+# refuse it, so the build stops here whatever the compiler.
+kit_windows_c11 = custom_target('kit-windows-c11.o',
+  input: 'kit-windows.c',
+  output: 'kit-windows-c11.o',
+  command: [waterbox_musl_gcc, '-c', waterbox_guest_cflags, '-std=c11',
+    '-Werror=implicit-function-declaration', '-o', '@OUTPUT@', '@INPUT@'],
+  build_by_default: true,
+)
+
 # run_guest comes from ../runner (built for every target, cross included)
 test('conformance-guest', run_guest,
   args: [guest_wbx],

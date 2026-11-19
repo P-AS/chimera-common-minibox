@@ -106,6 +106,14 @@ int wbx_request_field(const char *request, const char *key, char *out, size_t ca
 #include <sys/syscall.h>
 #include <unistd.h>
 
+/* musl's <unistd.h> declares syscall() only with _GNU_SOURCE or _BSD_SOURCE,
+ * and a C core built with -std=c11 has neither: GCC 14 and later refuse the
+ * call then, older compilers guess its type. C++ always has _GNU_SOURCE. This
+ * is the C library's own declaration, so a second one changes nothing. */
+#if !defined(__cplusplus) && !defined(_GNU_SOURCE) && !defined(_BSD_SOURCE)
+long syscall(long, ...);
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
